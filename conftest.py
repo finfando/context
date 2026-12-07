@@ -12,6 +12,8 @@ import time
 from collections.abc import Iterator
 
 import psycopg
+import psycopg.conninfo
+import psycopg.sql
 import pytest
 import uvicorn
 from ctxhub_server.config import Settings
@@ -29,8 +31,23 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def _ensure_database(url: str) -> None:
+    """Create the test database if it doesn't exist (the role needs CREATEDB)."""
+    info = psycopg.conninfo.conninfo_to_dict(url)
+    name = info.get("dbname")
+    try:
+        psycopg.connect(url).close()
+        return
+    except psycopg.OperationalError:
+        pass
+    admin = psycopg.conninfo.make_conninfo(url, dbname="postgres")
+    with psycopg.connect(admin, autocommit=True) as conn:
+        conn.execute(psycopg.sql.SQL("CREATE DATABASE {}").format(psycopg.sql.Identifier(name)))
+
+
 @pytest.fixture(scope="session")
 def hub_settings() -> Settings:
+    _ensure_database(TEST_DB)
     return Settings(database_url=TEST_DB, webhook_worker=False, public_url="http://ui.test")
 
 

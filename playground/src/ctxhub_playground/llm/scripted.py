@@ -99,7 +99,7 @@ class ScriptedModel:
                 return "I can't change my memory: memory tools are disabled in tools.json.", []
             for path, content in sorted(ctx.memories.items()):
                 lines = content.splitlines(keepends=True)
-                kept = [ln for ln in lines if what.lower() not in ln.lower()]
+                kept = [ln for ln in lines if not _mentions(ln, what)]
                 if len(kept) != len(lines):
                     if "".join(kept).strip() or "memory_write" not in tools:
                         call = ToolCall(_tool_id(), "memory_write",
@@ -226,19 +226,50 @@ class ScriptedModel:
         )
 
 
+_IRREGULAR = {"am": "is", "have": "has", "do": "does", "don't": "doesn't", "go": "goes"}
+_MODALS = {"can", "can't", "will", "won't", "would", "should", "must", "might", "may", "was", "wasn't"}
+_ADVERBS = r"always|never|usually|often|really|also|sometimes|mostly"
+
+
+def _verb3(verb: str) -> str:
+    """Third-person singular of a verb (good enough for short memory notes)."""
+    low = verb.lower()
+    if low in _IRREGULAR:
+        return _IRREGULAR[low]
+    if low in _MODALS:
+        return verb
+    if re.search(r"(?:s|sh|ch|x|z|o)$", low):
+        return verb + "es"
+    if re.search(r"[^aeiou]y$", low):
+        return verb[:-1] + "ies"
+    return verb + "s"
+
+
 def _third_person(fact: str) -> str:
-    rules = [
-        (r"(?i)^my name is\s+", "User's name is "),
+    """Rewrite a first-person fact as a note about the user: "I work on X" → "Works on X"."""
+    leading = [
         (r"(?i)^call me\s+", "Call the user "),
-        (r"(?i)^i prefer\s+", "Prefers "),
-        (r"(?i)^i like\s+", "Likes "),
-        (r"(?i)^i don't like\s+", "Doesn't like "),
-        (r"(?i)^i work\s+", "Works "),
-        (r"(?i)^i am\s+|^i'm\s+", "User is "),
         (r"(?i)^from now on,?\s+", "From now on: "),
+        (r"(?i)^(?:i am|i'm)\s+", "User is "),
+        (r"(?i)^my\s+", "User's "),
     ]
-    for pattern, repl in rules:
+    for pattern, repl in leading:
         if re.match(pattern, fact):
-            out = re.sub(pattern, repl, fact, count=1)
-            return out[0].upper() + out[1:]
-    return fact[0].upper() + fact[1:] if fact else fact
+            fact = re.sub(pattern, repl, fact, count=1)
+            break
+    fact = re.sub(r"(?i)\b(?:i am|i'm)\b", "is", fact)
+    fact = re.sub(
+        rf"(?i)\bi(?:\s+({_ADVERBS}))?\s+([a-z']+)",
+        lambda m: " ".join(x for x in (m.group(1), _verb3(m.group(2))) if x),
+        fact,
+    )
+    fact = re.sub(r"(?i)\bmyself\b", "themselves", fact)
+    fact = re.sub(r"(?i)\bmy\b", "their", fact)
+    fact = re.sub(r"(?i)\bme\b", "them", fact)
+    return fact[:1].upper() + fact[1:]
+
+
+def _mentions(line: str, what: str) -> bool:
+    """Does a memory line mention ``what``, as said ("I prefer X") or as stored ("Prefers X")?"""
+    low = line.lower()
+    return what.lower() in low or _third_person(what).lower() in low

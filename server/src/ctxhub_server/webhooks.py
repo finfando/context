@@ -92,7 +92,6 @@ def enqueue_commit_event(
         "INSERT INTO webhook_deliveries (webhook_id, event_id, event_type, body) VALUES (%s, %s, %s, %s)",
         [(h["id"], event_id, EVENT_COMMIT_CREATED, body) for h in hooks],
     )
-    conn.execute("NOTIFY ctxhub_webhooks")
     return len(hooks)
 
 
@@ -102,7 +101,6 @@ def enqueue_ping(conn: psycopg.Connection, webhook_id: uuid.UUID) -> uuid.UUID:
         "INSERT INTO webhook_deliveries (webhook_id, event_id, event_type, body) VALUES (%s, %s, %s, %s)",
         (webhook_id, event_id, EVENT_PING, body),
     )
-    conn.execute("NOTIFY ctxhub_webhooks")
     return event_id
 
 
@@ -233,7 +231,7 @@ def _attempt(client: httpx.Client, hook: dict[str, Any], row: dict[str, Any]) ->
 
 
 class DeliveryWorker(threading.Thread):
-    """Background thread that polls the outbox (woken early by NOTIFY)."""
+    """Background thread that polls the outbox every ``poll_interval`` seconds while idle."""
 
     def __init__(self, db: Any, *, poll_interval: float = 0.5, timeout: float = 20.0) -> None:
         super().__init__(name="ctxhub-webhooks", daemon=True)

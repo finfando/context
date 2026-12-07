@@ -1,0 +1,71 @@
+# Full stack: Postgres, hub API, playground agent and the web UI.
+#   docker compose up --build      → http://localhost:8080
+# Put ANTHROPIC_API_KEY in .env (see .env.example) to use Claude; without it
+# the playground runs an offline scripted model.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ctxhub
+      POSTGRES_PASSWORD: ctxhub
+      POSTGRES_DB: ctxhub
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ctxhub -d ctxhub"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  server:
+    build:
+      context: .
+      dockerfile: docker/python.Dockerfile
+    command: ["ctxhub-server", "--port", "8000"]
+    environment:
+      DATABASE_URL: postgresql://ctxhub:ctxhub@postgres:5432/ctxhub
+      CTXHUB_PUBLIC_URL: ${CTXHUB_PUBLIC_URL:-http://localhost:8080}
+      CTXHUB_API_KEYS: ${CTXHUB_API_KEYS:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  playground:
+    build:
+      context: .
+      dockerfile: docker/python.Dockerfile
+    command: ["ctxhub-playground", "--port", "8001"]
+    environment:
+      DATABASE_URL: postgresql://ctxhub:ctxhub@postgres:5432/ctxhub
+      CTXHUB_API_URL: http://server:8000
+      CTXHUB_API_KEY: ${PLAYGROUND_HUB_API_KEY:-}
+      # Where the hub delivers webhooks for the live activity feed.
+      PLAYGROUND_PUBLIC_URL: http://playground:8001
+      PLAYGROUND_LLM: ${PLAYGROUND_LLM:-auto}
+      PLAYGROUND_MODEL: ${PLAYGROUND_MODEL:-claude-opus-5-5}
+      PLAYGROUND_EFFORT: ${PLAYGROUND_EFFORT:-medium}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    ports:
+      - "8001:8001"
+    depends_on:
+      server:
+        condition: service_healthy
+
+  web:
+    build:
+      context: web
+    ports:
+      - "8080:80"
+    depends_on:
+      - server
+      - playground
+
+volumes:
+  pgdata:

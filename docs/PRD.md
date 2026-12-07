@@ -5,7 +5,7 @@
 | **Status** | MVP implemented (this repository) |
 | **Owner** | Platform / Agent infrastructure |
 | **Last updated** | 2026-12-07 |
-| **Stack** | Python 3.11+ (FastAPI, psycopg 3), PostgreSQL 16, React 18 + Vite + TypeScript |
+| **Stack** | Python 3.11+ (FastAPI, psycopg 3), PostgreSQL 16, React 19 + Vite + TypeScript |
 
 ---
 
@@ -218,7 +218,7 @@ Priority: **P0** = MVP must-have, **P1** = in MVP if cheap, **P2** = later.
 | P5 | Conversation threads live in the playground's own Postgres schema (the "store backend"), not in the hub. | P0 |
 | P6 | Stream turn events to the UI over SSE: `context`, `text_delta`, `tool_call`, `tool_result`, `message`, `error`, `done`. | P0 |
 | P7 | Seed demo contexts (one agent linking two skills, promoted to staging and production). | P0 |
-| P8 | Receive hub webhooks (signature verified), show a live "hub activity" feed, and invalidate cached context. | P1 |
+| P8 | Receive hub webhooks (signature verified, deduplicated by event `id`), show a live "hub activity" feed, and refresh the context inspector when the agent or one of its skills changes. | P1 |
 
 ### 7.8 Web UI
 | ID | Requirement | P |

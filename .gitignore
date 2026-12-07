@@ -19,3 +19,4 @@ web/dist/
 # Test output
 test-results/
 playwright-report/
+*.tsbuildinfo
