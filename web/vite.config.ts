@@ -1,10 +1,12 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-// Dev server: the hub API (/api, /langsmith) and the playground agent (/agent/*)
-// are proxied so the browser only ever talks to one origin, as in production (nginx).
+// Dev server: the hub API (/api, /langsmith) and the two playground runtimes, the classic
+// agent (/agent/*) and the LangChain deep agent (/deepagent/*), are proxied so the browser
+// only ever talks to one origin, as in production (nginx).
 const HUB = process.env.CTXHUB_API_URL ?? "http://localhost:8000";
 const AGENT = process.env.PLAYGROUND_URL ?? "http://localhost:8001";
+const DEEPAGENT = process.env.DEEPAGENT_URL ?? "http://localhost:8002";
 
 export default defineConfig({
   plugins: [react()],
@@ -15,6 +17,7 @@ export default defineConfig({
       "/api": { target: HUB, changeOrigin: true },
       "/langsmith": { target: HUB, changeOrigin: true },
       "/agent": { target: AGENT, changeOrigin: true, rewrite: (p) => p.replace(/^\/agent/, "") },
+      "/deepagent": { target: DEEPAGENT, changeOrigin: true, rewrite: (p) => p.replace(/^\/deepagent/, "") },
     },
   },
   preview: {
@@ -22,6 +25,7 @@ export default defineConfig({
     proxy: {
       "/api": { target: HUB, changeOrigin: true },
       "/agent": { target: AGENT, changeOrigin: true, rewrite: (p) => p.replace(/^\/agent/, "") },
+      "/deepagent": { target: DEEPAGENT, changeOrigin: true, rewrite: (p) => p.replace(/^\/deepagent/, "") },
     },
   },
 });

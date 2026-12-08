@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | MVP implemented (this repository) |
 | **Owner** | Platform / Agent infrastructure |
-| **Last updated** | 2026-12-07 |
+| **Last updated** | 2026-12-08 |
 | **Stack** | Python 3.11+ (FastAPI, psycopg 3), PostgreSQL 16, React 19 + Vite + TypeScript |
 
 ---
@@ -19,7 +19,7 @@ web editor, promote specific commits to environments (`staging`, `production`),
 and agent runtimes pull the right version at run time, so agent behaviour changes
 without a redeploy.
 
-The repository ships four deliverables:
+The repository ships five deliverables:
 
 1. **Hub server**: REST API on PostgreSQL with content-addressed commits, tags and
    environments, linked repos, diff and restore, search, and signed commit webhooks.
@@ -31,8 +31,12 @@ The repository ships four deliverables:
 3. **Playground agent**: a reference agent runtime that loads its instructions and
    skills from the hub and **persists what it learns back into the hub** as
    commits (`memories/…`).
-4. **Web UI**: an agent chat UI plus a context browser and editor (file tree,
-   Markdown preview, editor, history, diff, promote, tag, restore, webhooks).
+4. **Deep Agent playground**: an alternative runtime built on LangChain Deep Agents
+   (`deepagents` on LangGraph) that mounts the same hub repo as the agent's
+   filesystem, with `/memories/` writes committed to the hub.
+5. **Web UI**: an agent chat UI with a switch between the two runtimes, plus a
+   context browser and editor (file tree, Markdown preview, editor, history, diff,
+   promote, tag, restore, webhooks).
 
 ---
 
@@ -220,12 +224,24 @@ Priority: **P0** = MVP must-have, **P1** = in MVP if cheap, **P2** = later.
 | P7 | Seed demo contexts (one agent linking two skills, promoted to staging and production). | P0 |
 | P8 | Receive hub webhooks (signature verified, deduplicated by event `id`), show a live "hub activity" feed, and refresh the context inspector when the agent or one of its skills changes. | P1 |
 
-### 7.8 Web UI
+### 7.8 Deep Agent playground (alternative runtime)
+| ID | Requirement | P |
+|---|---|---|
+| D1 | A second runtime built with `create_deep_agent` (`deepagents` 0.7) that serves the **same HTTP and SSE API** as the classic playground (P5–P8), on its own port, with its threads in its own `deepagent` schema. | P1 |
+| D2 | Context is resolved per turn exactly as in P1. The hub repo is **mounted into the agent's virtual filesystem**: `/memories/` maps to `memories/` at `latest` (read-write, each `write_file` / `edit_file` / `delete` one commit authored `agent:<handle>` with rebase and one retry on conflict), `/skills/<name>/` to the linked skills at the thread's version (read-only), and every other path to per-thread scratch state that is never committed. | P1 |
+| D3 | Memory files are loaded into the prompt (deepagents memory middleware, AGENTS.md-style), re-read **every turn** so hub edits apply immediately. Files over a byte budget stay readable with `read_file`. Skills are listed with progressive disclosure (deepagents skills middleware), also re-read every turn. | P1 |
+| D4 | Planning with `write_todos` and delegation with `task`: the built-in `general-purpose` subagent, plus one named subagent per **linked agent repo** (its `AGENTS.md` is the prompt). The UI labels subagent tool calls and shows the current plan. | P1 |
+| D5 | `tools.json` keeps its meaning: memory write tools disabled → `/memories/` read-only; `load_skill` disabled → no `/skills/` mount; `get_current_time` toggles that tool. | P1 |
+| D6 | LangGraph state (messages, scratch files, todos) is checkpointed in Postgres (`PostgresSaver`) per thread, and deleted with the thread. | P1 |
+| D7 | Claude through `langchain-anthropic` (default `claude-opus-5-5`, adaptive thinking, streaming) with a client-side fallback model on overload or unavailability; a deterministic scripted chat model drives the real graph without credentials. | P1 |
+
+### 7.9 Web UI
 | ID | Requirement | P |
 |---|---|---|
 | U1 | **Hub home**: list and search contexts by type, create agent or skill, content search. | P0 |
 | U2 | **Context view**: environments panel, commit history, file tree (links navigate to the target repo), Markdown preview, CodeMirror editor (save creates a commit, conflicts surfaced), diff against the parent or any commit, promote, tag, restore, delete. | P0 |
 | U3 | **Playground**: agent and version selector, threads, streaming chat with tool-call cards linking to the commits they created, context inspector (resolved commits, skills, memories, tools), hub activity feed. | P0 |
+| U5 | **Runtime switch** (Classic / Deep Agent, kept in the URL). For the deep agent: filesystem mounts, subagents and the current plan in the inspector, subagent badges on tool cards, todo lists on `write_todos` cards, and a hint when the service is not running. | P1 |
 | U4 | **Webhooks** settings page with delivery log. | P1 |
 
 ---
@@ -255,11 +271,18 @@ Priority: **P0** = MVP must-have, **P1** = in MVP if cheap, **P2** = later.
                     ▼             │      ▼             │  schema    │
                ┌──────────────────┴─────────────┐      │ (threads)  │
                │ playground agent (FastAPI)     │─SQL─▶│            │
-               │  agent loop · tools · store    │      └────────────┘
-               └──────────┬─────────────────────┘
-                          │ anthropic SDK (optional)
-                          ▼
-                     Claude API
+               │  agent loop · tools · store    │      │ deepagent  │
+               └──────────┬─────────────────────┘      │  schema    │
+                          │ anthropic SDK (optional)   │ (threads + │
+                          ▼                            │ checkpoints│
+                     Claude API                        └─────▲──────┘
+                          ▲                                  │
+                          │ langchain-anthropic (optional)   │
+               ┌──────────┴─────────────────────┐            │
+ Web UI ──────▶│ deep agent playground (FastAPI)│────SQL─────┘
+ /deepagent    │  deepagents graph per turn ·   │──SDK──▶ ctxhub server
+               │  hub filesystem backends       │
+               └────────────────────────────────┘
 ```
 
 Sequence diagrams for the main flows are in the [README](../README.md#how-it-works).
@@ -291,8 +314,14 @@ revisited.
 | **A16** | The **LangSmith compatibility layer** covers only what the `langsmith` Python SDK's Context Hub methods call (verified against `langsmith` 0.16.x). Stats fields (likes, downloads, views) are returned as 0. | Enables migration in both directions; prompt endpoints are not implemented. |
 | **A17** | Search is **substring (ILIKE)** over metadata and HEAD file contents. | Adequate at MVP scale. Full-text or vector search is P2. |
 | **A18** | Repo delete is a **hard delete** (as in LangSmith); archive is the soft option. Links pointing at a deleted repo resolve to an error entry rather than failing the whole pull. | Predictable and recoverable for dependents. |
-| **A19** | Deployment target is **docker compose** (Postgres, server, playground, web) for local and demo use. A non-Docker path (local Postgres, `uv`, `npm`) is also documented. | No Kubernetes or Helm in MVP. |
+| **A19** | Deployment target is **docker compose** (Postgres, server, both playgrounds, web) for local and demo use. A non-Docker path (local Postgres, `uv`, `npm`) is also documented. | No Kubernetes or Helm in MVP. |
 | **A20** | The UI is an internal tool for desktop browsers. No SSR, i18n or mobile layout. | Keeps the frontend small. |
+| **A21** | "Playground based on LangChain deepagent" means a **second, alternative runtime** built on the open-source `deepagents` package (not LangSmith's hosted Managed Deep Agents), kept **beside** the classic one. Both serve the same API, so the UI switches between them and either can be removed. | The classic runtime stays the reference with no LangChain dependency. `deepagents` is pinned below 0.8 because its backend protocol is still changing. |
+| **A22** | The deep agent reaches its context **as files**: hub-backed `BackendProtocol` implementations mounted with `CompositeBackend`, rather than the classic `memory_*` tools. Memory writes stay confined to `memories/` because the backend only ever writes paths under that mount. | Matches how deep agents are meant to work (`/memories/` mounts). The commit model, attribution and rebase rules are unchanged. |
+| **A23** | The graph is **rebuilt every turn**, and the stock memory and skills middleware caches are bypassed (they cache per thread). | Hub edits and promotions take effect on the next message, as in the classic runtime. Rebuilding is cheap next to a model call. |
+| **A24** | **Linked agent repos become subagents**: an agent entry in an agent repo (for example `agents/researcher → default/researcher`) becomes a named `task` subagent with that repo's `AGENTS.md` as its prompt. Subagents share the parent's filesystem, including `/memories/`. | Gives linked agents a meaning without a new hub concept. Per-subagent memory scoping is future work. |
+| **A25** | Scratch files (paths outside the mounts) and todos live in the **LangGraph checkpoint**, which is runtime state like threads (A11). The UI transcript is still saved in the thread store, so both runtimes list threads the same way. | Scratch work never pollutes the hub. Promoting a scratch file means writing it under `/memories/`. |
+| **A26** | `langchain-anthropic` has no server-side fallback support, so the deep agent's **fallback is client-side** (`ModelFallbackMiddleware`, default `claude-opus-4-8`, on by default, `DEEPAGENT_FALLBACK_MODEL=` turns it off). Refusals surface as an error message in the chat. | Keeps the deep agent on the standard LangChain path while matching the classic runtime's resilience. |
 
 ---
 
@@ -319,11 +348,16 @@ revisited.
    round-trips files against ctxhub.
 6. A webhook receiver gets a correctly signed `context_hub.commit.created.v1` event
    for each commit.
-7. The automated test suites (server, SDK, playground) pass.
+7. The automated test suites (server, SDK, playground, deep agent) pass.
+8. With the Deep Agent runtime selected, "remember that I prefer short answers"
+   creates the same kind of `memories/` commit, the classic runtime then recalls it,
+   and "plan … and delegate …" shows a todo list and a subagent's tool calls.
 
 ## 13. Future work (P2)
 
-Branches and review requests · RBAC, SSO and per-key path scopes (for example,
+Branches and review requests · Deep Agent: per-subagent memory scopes, human-in-the-loop
+approval on memory writes (deepagents `interrupt_on`), sandboxed code execution ·
+RBAC, SSO and per-key path scopes (for example,
 agent keys limited to writing `memories/`) · sandbox read-only mounts (FUSE or
 sync daemon) · TypeScript SDK · async Python client · semantic search ·
 per-user memory namespaces with access rules (`memories/user/<id>`) · import and

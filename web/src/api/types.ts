@@ -181,6 +181,23 @@ export interface SkillSummary {
   commit_hash: string | null;
   pinned: boolean;
   error: string | null;
+  /** Deep agent only: where the skill's SKILL.md appears in the agent's filesystem. */
+  path?: string;
+}
+
+/** Which playground service a thread lives in (each has its own threads and checkpoints). */
+export type Runtime = "classic" | "deepagent";
+
+/** A directory the deep agent sees, and what backs it. */
+export interface Mount {
+  path: string;
+  source: string;
+  access: string;
+}
+
+export interface Todo {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
 }
 
 export interface ContextEvent {
@@ -196,6 +213,10 @@ export interface ContextEvent {
   tools: string[];
   tools_config_error: string | null;
   other_files: string[];
+  // deep agent only
+  runtime?: Runtime;
+  filesystem?: Mount[];
+  subagent_names?: string[];
 }
 
 export interface ThreadSummary {
@@ -222,6 +243,8 @@ export interface ToolResult {
   commit_hash: string | null;
   url: string | null;
   path: string | null;
+  /** Deep agent only: the subagent that made this call (null for the main agent). */
+  subagent?: string | null;
 }
 
 export interface Thread extends ThreadSummary {
@@ -234,15 +257,19 @@ export type AgentEvent =
   | { type: "text_delta"; text: string }
   | { type: "text_reset" }
   | { type: "message"; text: string; model?: string }
-  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown>; subagent?: string | null }
   | ({ type: "tool_result" } & ToolResult)
   | { type: "memory"; memory_commit: string; memories: Record<string, string> }
+  | { type: "todos"; todos: Todo[] }
   | { type: "error"; message: string }
   | { type: "done"; memory_commit?: string; usage?: unknown[] };
 
 export interface PlaygroundConfig {
+  runtime?: Runtime;
   llm: "claude" | "scripted";
   model: string;
+  /** Deep agent only, e.g. "deepagents 0.7.46". */
+  framework?: string;
   hub_url: string;
   default_agent: string;
   webhook: WebhookStatus;

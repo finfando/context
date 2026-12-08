@@ -65,6 +65,7 @@ def clean_db(hub_app) -> None:
             "TRUNCATE repos, commits, tree_entries, tags, tag_events, blobs, webhooks, webhook_deliveries CASCADE"
         )
         conn.execute("DROP SCHEMA IF EXISTS playground CASCADE")
+        conn.execute("DROP SCHEMA IF EXISTS deepagent CASCADE")
 
 
 @pytest.fixture()

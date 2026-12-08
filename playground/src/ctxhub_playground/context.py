@@ -48,6 +48,8 @@ class ResolvedContext:
     memories: dict[str, str]
     other_files: list[str]
     memory_inline_bytes: int = 24_000
+    #: Every file of the instructions snapshot (linked repos inlined under their mounts).
+    files: dict[str, str] = field(default_factory=dict)
 
     @property
     def handle(self) -> str:
@@ -224,4 +226,5 @@ def resolve_context(hub: Client, agent: str, version: str | None, *, memory_inli
         memories=memories,
         other_files=sorted(p for p in own if p not in ("AGENTS.md", "tools.json") and not p.startswith(MEMORY_PREFIX + "/")),
         memory_inline_bytes=memory_inline_bytes,
+        files=dict(snap.files),
     )

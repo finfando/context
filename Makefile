@@ -8,15 +8,16 @@ export DATABASE_URL
 -include .env
 export
 
-.PHONY: help install pg hub playground web test lint build up down
+.PHONY: help install pg hub playground deepagent web test lint build up down
 
 help:
 	@echo "make install     install Python (uv) and web (npm) dependencies"
 	@echo "make pg          start Postgres 16 in Docker on :5432 (user/password/db: ctxhub)"
 	@echo "make hub         hub API on :8000"
 	@echo "make playground  playground agent on :8001 (seeds the demo agent)"
-	@echo "make web         web UI on :5173 (proxies /api → :8000, /agent → :8001)"
-	@echo "make test        Python test suites (server, SDK, playground)"
+	@echo "make deepagent   Deep Agent playground (LangChain deepagents) on :8002"
+	@echo "make web         web UI on :5173 (proxies /api → :8000, /agent → :8001, /deepagent → :8002)"
+	@echo "make test        Python test suites (server, SDK, playground, deep agent)"
 	@echo "make lint        ruff + TypeScript type check"
 	@echo "make up / down   whole stack with docker compose on :8080"
 
@@ -34,6 +35,10 @@ hub:
 playground:
 	CTXHUB_API_URL=http://localhost:8000 PLAYGROUND_PUBLIC_URL=http://localhost:8001 \
 		uv run ctxhub-playground --port 8001
+
+deepagent:
+	CTXHUB_API_URL=http://localhost:8000 DEEPAGENT_PUBLIC_URL=http://localhost:8002 \
+		uv run ctxhub-deepagent --port 8002
 
 web:
 	cd web && npm run dev

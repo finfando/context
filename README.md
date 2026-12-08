@@ -1,8 +1,9 @@
 # ctxhub
 
 **A self-hostable, open alternative to [LangSmith Context Hub](https://docs.langchain.com/langsmith/use-the-context-hub):
-versioned agent instructions, skills and memory, with environments, a web editor and a
-playground agent that keeps its memory in the hub.**
+versioned agent instructions, skills and memory, with environments, a web editor and two
+playground agent runtimes (one on the Anthropic SDK, one on LangChain Deep Agents) that
+keep their memory in the hub.**
 
 Stack: Python (FastAPI, psycopg 3), PostgreSQL 16, React 19 (Vite, TypeScript).
 
@@ -18,7 +19,8 @@ The product requirements and every assumption made along the way are in
 | **Hub server** | [`server/`](server/) | REST API on Postgres. Content-addressed commits, links between repos, tags and environments (`staging`, `production`), diff, restore, search, signed webhooks. Also serves a **LangSmith-compatible API** under `/langsmith`, so the official `langsmith` SDK works against it. |
 | **Python SDK and CLI** | [`sdk/`](sdk/) | `ctxhub.Client` (push, pull, commit, diff, tag, promote, restore, search) and the `ctxhub` command (`pull` to a folder, edit, `push`). |
 | **Playground agent** | [`playground/`](playground/) | Reference agent runtime. Each turn it pulls its instructions and skills from the hub at a chosen version and its memory from latest. When it learns something it **commits to `memories/` in its own repo**. It uses Claude through the Anthropic SDK, or an offline scripted model when no credentials are set. |
-| **Web UI** | [`web/`](web/) | Context browser and editor (file tree, Markdown preview, editor, history, diffs, promote, tag, restore, conflicts), the agent chat with a live context inspector, and webhook management. |
+| **Deep Agent playground** | [`deepagent/`](deepagent/) | Alternative runtime built on [LangChain Deep Agents](https://github.com/langchain-ai/deepagents) (`deepagents` on LangGraph). The same hub repo is **mounted as the agent's filesystem**: `/memories/` writes are hub commits, `/skills/` is read-only at the thread's version. It also plans with `write_todos` and delegates with `task` to subagents (linked agent repos become subagents). Same HTTP API, so the web UI switches between the two. |
+| **Web UI** | [`web/`](web/) | Context browser and editor (file tree, Markdown preview, editor, history, diffs, promote, tag, restore, conflicts), the agent chat with a live context inspector and a Classic / Deep Agent runtime switch, and webhook management. |
 
 ### Concepts
 
@@ -39,7 +41,8 @@ docker compose up --build
 ```
 
 Open **http://localhost:8080**. Compose starts Postgres, the hub API (`:8000`), the
-playground agent (`:8001`) and the web UI (`:8080`, nginx). The playground seeds a demo
+playground agent (`:8001`), the Deep Agent playground (`:8002`) and the web UI (`:8080`,
+nginx). The playground seeds a demo
 agent, `default/assistant` ("Atlas"), linked to two skills and promoted to
 `staging` and `production`. It also registers a webhook so the hub's commit events
 appear in its activity feed.
@@ -62,11 +65,18 @@ appear in its activity feed.
 6. **Make a conflict.** Start editing `AGENTS.md`, change the same file from another tab
    or the CLI, then commit. You get a conflict banner with the other person's diff
    instead of a silent overwrite.
+7. **Playground → Runtime: Deep Agent → "Plan a comparison of Postgres and MySQL and
+   delegate the research".** The deep agent writes a todo list, hands the research to
+   its `general-purpose` subagent (its tool calls are labelled and indented), and keeps
+   the findings in a scratch file. Then ask "What do you remember about me?": both
+   runtimes read the same `memories/` from the hub.
 
 Without an Anthropic key the playground uses a deterministic **offline scripted model**.
 It drives the same tool loop, so every hub interaction is real, but it only understands
 simple phrasings ("remember that …", "my name is …", "what do you remember?",
-"forget …", "use the research notes skill …", "what skills do you have?").
+"forget …", "use the research notes skill …", "what skills do you have?"). The Deep
+Agent runtime has its own offline model that drives the real LangGraph graph, including
+"plan … and delegate …".
 
 ## Run locally without Docker
 
@@ -76,9 +86,10 @@ Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), Node 20+ and Postg
 make install                 # uv sync + npm ci
 make pg                      # Postgres in Docker on :5432, or use your own (below)
 
-# three terminals
+# one terminal each
 make hub                     # hub API          http://localhost:8000  (docs at /docs)
 make playground              # playground agent http://localhost:8001
+make deepagent               # Deep Agent       http://localhost:8002  (optional)
 make web                     # web UI           http://localhost:5173
 ```
 
@@ -92,9 +103,10 @@ export DATABASE_URL=postgresql://user:pass@host:5432/dbname
 ```
 
 The hub applies its migrations at startup. The playground keeps chat threads in its own
-`playground` schema in the same database. In development the web UI proxies `/api` and
-`/langsmith` to `:8000` and `/agent/*` to `:8001` (see [`web/vite.config.ts`](web/vite.config.ts)),
-just as nginx does in Docker.
+`playground` schema in the same database, and the Deep Agent keeps its threads and
+LangGraph checkpoints in a `deepagent` schema. In development the web UI proxies `/api`
+and `/langsmith` to `:8000`, `/agent/*` to `:8001` and `/deepagent/*` to `:8002` (see
+[`web/vite.config.ts`](web/vite.config.ts)), just as nginx does in Docker.
 
 ### Using Claude
 
@@ -110,6 +122,74 @@ adaptive thinking, streaming, eager tool-input streaming and server-side model
 fallbacks. Change it with `PLAYGROUND_MODEL` and `PLAYGROUND_EFFORT`
 (`low` | `medium` | `high` | `xhigh` | `max`). Set `PLAYGROUND_LLM=scripted` to force
 the offline model.
+
+The Deep Agent reads the same credentials and has its own `DEEPAGENT_*` settings (same
+defaults). It calls Claude through `langchain-anthropic` with adaptive thinking and
+streaming. That integration has no server-side fallback, so when the model is
+overloaded or unavailable LangChain's `ModelFallbackMiddleware` retries the call on
+`DEEPAGENT_FALLBACK_MODEL` (`claude-opus-4-8`). Set `DEEPAGENT_FALLBACK_MODEL=` (empty)
+to turn that off.
+
+## The Deep Agent playground
+
+[`deepagent/`](deepagent/) is a second agent runtime for the same hub, built with
+`create_deep_agent` from [`deepagents`](https://github.com/langchain-ai/deepagents). It
+serves the same HTTP and SSE API as the classic playground, so the web UI only needs a
+runtime switch. What changes is how the agent reaches its context: instead of
+`memory_*` and `load_skill` tools, the hub repo is **mounted into the deep agent's
+virtual filesystem** through a `CompositeBackend`:
+
+| Path the agent sees | Backed by | Access |
+|---|---|---|
+| `/memories/…` | `memories/…` in the agent's repo, at **latest** | Read-write. Every `write_file`, `edit_file` or `delete` is one hub commit by `agent:<handle>` (`parent_commit` + `rebase`, retried once on a conflict) |
+| `/skills/<name>/…` | the linked skill repos, at the thread's **version** | Read-only, listed in the prompt by `SkillsMiddleware` (progressive disclosure) |
+| anything else, e.g. `/workspace/notes.md` | the thread's LangGraph state | Scratch space, checkpointed with the thread, never committed |
+
+![Deep Agent runtime: a plan with write_todos, a subagent call, and the hub mounted as a filesystem in the inspector](docs/screenshots/10-deepagent-plan.png)
+
+On every turn the runtime resolves context from the hub exactly like the classic one,
+then builds the graph:
+
+* **Instructions**: `AGENTS.md` at the requested version plus a short runtime section
+  that explains the mounts.
+* **Memory**: memory files are loaded into the prompt by a `MemoryMiddleware` that
+  re-reads them every turn (the stock one caches per thread, which would hide hub
+  edits). Files over the `DEEPAGENT_MEMORY_INLINE_BYTES` budget stay on disk for
+  `read_file`.
+* **Planning and delegation**: `write_todos` keeps a plan in the graph state (shown in
+  the inspector), and `task` starts a subagent in its own context. The built-in
+  `general-purpose` subagent is always there. **Linked agent repos** (an agent entry in
+  the repo) become named subagents, with their `AGENTS.md` as the prompt.
+* **`tools.json`** keeps its meaning. Disabling `memory_write`, `memory_append` and
+  `memory_delete` makes `/memories/` read-only, disabling `load_skill` unmounts
+  `/skills/`, and `get_current_time` adds or removes that tool.
+* **Persistence**: LangGraph's `PostgresSaver` checkpoints each thread (messages,
+  scratch files, todos) in the `deepagent` schema. The UI transcript is kept beside it,
+  and deleting a thread deletes its checkpoints.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant W as Web UI
+    participant D as Deep Agent service
+    participant H as Hub API
+    participant G as LangGraph (deep agent)
+    participant C as Claude
+
+    W->>D: POST /deepagent/api/threads/{id}/messages (SSE)
+    D->>H: pull AGENTS.md + skills @ version, memories/ @ latest
+    D-->>W: event: context (mounts, skills, subagents, memories)
+    D->>G: create_deep_agent(backend = /memories/ → hub, /skills/ → snapshot, rest → state)
+    G->>C: system prompt + memory + skills index, tools (todos, task, files)
+    C-->>G: write_todos, task(general-purpose, …)
+    G-->>D: stream "updates" + "messages" (subgraphs included)
+    D-->>W: tool_call / tool_result (labelled by subagent), todos, text_delta
+    C-->>G: edit_file /memories/user/preferences.md
+    G->>H: POST …/commits {memories/user/preferences.md, parent, rebase}<br/>X-Ctxhub-Actor: agent:assistant
+    D-->>W: tool_result with the commit link, memory
+    G->>D: checkpoint (PostgresSaver, deepagent schema)
+    D-->>W: message, done
+```
 
 ## Screenshots
 
@@ -392,22 +472,28 @@ Send `X-API-Key` (or `Authorization: Bearer`) when `CTXHUB_API_KEYS` is set. Sen
 
 | Variable | Default | Used by |
 |---|---|---|
-| `DATABASE_URL` | `postgresql://ctxhub:ctxhub@localhost:5432/ctxhub` | hub, playground |
+| `DATABASE_URL` | `postgresql://ctxhub:ctxhub@localhost:5432/ctxhub` | hub, both playgrounds |
 | `CTXHUB_API_KEYS` | empty (open dev mode) | hub: `name:key,name2:key2` |
 | `CTXHUB_PUBLIC_URL` | `http://localhost:5173` | hub: base URL of the web UI, for links in webhooks and API responses |
 | `CTXHUB_ENVIRONMENTS` | `staging,production` | hub |
 | `CTXHUB_DEFAULT_OWNER` | `default` | hub |
-| `CTXHUB_API_URL`, `CTXHUB_API_KEY` | `http://localhost:8000` | SDK, CLI, playground |
+| `CTXHUB_API_URL`, `CTXHUB_API_KEY` | `http://localhost:8000` | SDK, CLI, both playgrounds |
 | `PLAYGROUND_LLM` | `auto` | `auto`, `claude` or `scripted` |
 | `PLAYGROUND_MODEL`, `PLAYGROUND_EFFORT` | `claude-opus-5-5`, `medium` | playground |
 | `PLAYGROUND_PUBLIC_URL` | unset | playground: where the hub can reach it, to register the webhook |
 | `PLAYGROUND_DEFAULT_AGENT` | `default/assistant` | playground (seeded when missing; `PLAYGROUND_SEED=false` to skip) |
-| `ANTHROPIC_API_KEY` | unset | playground (or sign in with `ant auth login`) |
+| `ANTHROPIC_API_KEY` | unset | both playgrounds (or sign in with `ant auth login`) |
+| `DEEPAGENT_LLM`, `DEEPAGENT_MODEL`, `DEEPAGENT_EFFORT` | `auto`, `claude-opus-5-5`, `medium` | Deep Agent |
+| `DEEPAGENT_FALLBACK_MODEL` | `claude-opus-4-8` | Deep Agent: model used when the main one is overloaded or unavailable; empty turns it off |
+| `DEEPAGENT_PUBLIC_URL` | unset | Deep Agent: where the hub can reach it, to register the webhook |
+| `DEEPAGENT_RECURSION_LIMIT`, `DEEPAGENT_MAX_TOKENS` | `150`, `64000` | Deep Agent: LangGraph step limit per turn, output tokens per model call |
+| `DEEPAGENT_MEMORY_INLINE_BYTES` | `24000` | Deep Agent: memory loaded into the prompt; the rest stays readable as files |
+| `DEEPAGENT_DEFAULT_AGENT`, `DEEPAGENT_SEED` | `default/assistant`, `true` | Deep Agent (hub URL, key and database fall back to `CTXHUB_API_URL`, `CTXHUB_API_KEY` and `DATABASE_URL`) |
 
 ## Tests
 
 ```bash
-make test     # 35 Python tests against a real Postgres (creates ctxhub_test if missing)
+make test     # 49 Python tests against a real Postgres (creates ctxhub_test if missing)
 make lint     # ruff + TypeScript type check
 ```
 
@@ -419,16 +505,24 @@ make lint     # ruff + TypeScript type check
   production threads, `tools.json`, the SSE API, the webhook receiver, and the Claude
   adapter (tool loop, retries on invalid tool input, refusals, fallback echo rules)
   driven by a fake Anthropic client.
+* **Deep Agent**: the hub filesystem backends (ls, glob, grep, read-only mounts, edits
+  and deletes as commits, concurrent rebase), memory written and recalled across
+  threads through real LangGraph checkpoints, plans and subagent delegation, scratch
+  files that never reach the hub, production pinning, per-turn reload of memory and
+  skills, `tools.json`, linked agents as subagents, failures and the recursion limit,
+  the Claude model configuration, and the SSE API.
 
 The UI was checked end to end in a real browser, against locally run processes and
-against the Docker Compose stack, with [`web/e2e/journey.cjs`](web/e2e/journey.cjs).
+against the Docker Compose stack, with [`web/e2e/journey.cjs`](web/e2e/journey.cjs) and,
+for the Deep Agent runtime, [`web/e2e/deepagent.cjs`](web/e2e/deepagent.cjs).
 The journey covers chat, memory commits, recall in a new thread, forget, hub editing,
 a conflict, promotion, a production thread and webhooks, and fails on any browser
 console error. The screenshots in [`docs/screenshots`](docs/screenshots) come from
 that run. To repeat it on a fresh stack:
 
 ```bash
-WEB_URL=http://localhost:8080 node web/e2e/journey.cjs /tmp/shots   # needs Playwright + Chromium
+WEB_URL=http://localhost:8080 node web/e2e/journey.cjs /tmp/shots     # needs Playwright + Chromium
+WEB_URL=http://localhost:8080 node web/e2e/deepagent.cjs /tmp/shots   # on another fresh stack
 ```
 
 ## Project layout
@@ -437,9 +531,10 @@ WEB_URL=http://localhost:8080 node web/e2e/journey.cjs /tmp/shots   # needs Play
 server/      FastAPI hub: api.py (native), compat.py (LangSmith), service.py, webhooks.py, migrations/
 sdk/         ctxhub Python client and CLI
 playground/  agent loop (agent.py), context resolution, tools, Claude and scripted models, thread store
+deepagent/   Deep Agent runtime: hub filesystem backends, graph per turn, LangGraph checkpoints, offline model
 web/         React app: pages/ (hub, repo tabs, playground, webhooks), components/, api/
 docs/        PRD with assumptions, screenshots
-docker/      Python image for hub and playground
+docker/      Python image for the hub and both playgrounds
 ```
 
 ## Limitations

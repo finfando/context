@@ -1,4 +1,4 @@
-# One image for the hub server, the playground agent and the CLI (a uv workspace).
+# One image for the hub server, both playground runtimes and the CLI (a uv workspace).
 FROM python:3.12-slim
 
 RUN pip install --no-cache-dir "uv>=0.5,<1"
@@ -10,11 +10,13 @@ COPY pyproject.toml uv.lock ./
 COPY server/pyproject.toml server/pyproject.toml
 COPY sdk/pyproject.toml sdk/pyproject.toml
 COPY playground/pyproject.toml playground/pyproject.toml
+COPY deepagent/pyproject.toml deepagent/pyproject.toml
 RUN uv sync --frozen --no-dev --all-packages --no-install-workspace
 
 COPY server server
 COPY sdk sdk
 COPY playground playground
+COPY deepagent deepagent
 RUN uv sync --frozen --no-dev --all-packages
 
 ENV PATH="/app/.venv/bin:$PATH"

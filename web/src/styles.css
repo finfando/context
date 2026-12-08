@@ -1500,6 +1500,76 @@ a.env-pill:hover {
   font-size: 12.5px;
   color: var(--green);
 }
+/* deep agent: subagent calls, plans and the mounted filesystem */
+/* subagent calls: indented by 28px inside the centred message column */
+.messages > .tool-sub {
+  position: relative;
+  left: 14px;
+  width: calc(100% - 28px);
+  max-width: 792px;
+  border-left: 3px solid var(--violet);
+}
+.chip-sub {
+  background: var(--violet-soft);
+  border-color: #d9d6fe;
+  color: var(--violet);
+  font-weight: 500;
+}
+.tool-card > .todos {
+  padding: 0 12px 8px 36px;
+}
+.todos {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 13px;
+}
+.todo {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.todo-mark {
+  width: 14px;
+  flex: none;
+  text-align: center;
+  color: var(--muted);
+}
+.todo-completed {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.todo-completed .todo-mark {
+  color: var(--green);
+  text-decoration: none;
+}
+.todo-in_progress {
+  font-weight: 600;
+}
+.todo-in_progress .todo-mark {
+  color: var(--accent);
+}
+.mount {
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border);
+}
+.runtime-switch {
+  display: flex;
+}
+.runtime-switch button {
+  flex: 1;
+}
+.runtime-framework {
+  margin-top: 4px;
+}
+.service-down {
+  max-width: 820px;
+  margin: 16px auto 0;
+  width: 100%;
+}
 .tool-body {
   padding: 0 12px 10px;
   display: flex;

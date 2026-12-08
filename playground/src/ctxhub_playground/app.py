@@ -6,9 +6,9 @@ import json
 import logging
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Protocol
 
 from ctxhub import Client, CtxhubError
 from fastapi import FastAPI, HTTPException, Request
@@ -52,6 +52,23 @@ def _sse(events: Iterator[dict[str, Any]]) -> Iterator[bytes]:
         yield b'data: {"type": "done"}\n\n'
 
 
+class TurnRunner(Protocol):
+    """What :func:`build_app` needs from an agent runtime (classic loop or Deep Agents)."""
+
+    def preview_context(self, agent: str, version: str | None) -> dict[str, Any]: ...
+
+    def run_turn(self, thread_id: uuid.UUID, user_text: str, version: str | None = None) -> Iterator[dict[str, Any]]: ...
+
+
+class ServiceSettings(Protocol):
+    hub_url: str
+    default_agent: str
+    seed: bool
+    public_url: str | None
+    register_webhook: bool
+    cors_origins: str
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -64,6 +81,35 @@ def create_app(
     store = ThreadStore(settings.database_url)
     agent = Agent(hub, store, model, max_tool_rounds=settings.max_tool_rounds,
                   memory_inline_bytes=settings.memory_inline_bytes)
+    app = build_app(
+        settings,
+        hub=hub,
+        runner=agent,
+        store=store,
+        info={"runtime": "classic", "llm": model.name, "model": model.model_id},
+        title="ctxhub playground",
+    )
+    app.state.agent = agent
+    return app
+
+
+def build_app(
+    settings: ServiceSettings,
+    *,
+    hub: Client,
+    runner: TurnRunner,
+    store: ThreadStore,
+    info: dict[str, Any],
+    title: str,
+    on_startup: Callable[[], None] | None = None,
+    on_shutdown: Callable[[], None] | None = None,
+    on_delete_thread: Callable[[uuid.UUID], None] | None = None,
+) -> FastAPI:
+    """The playground HTTP API around any :class:`TurnRunner`.
+
+    Both runtimes serve the same contract (threads, SSE turns, context preview,
+    webhook feed), so the web UI drives either one by switching its base URL.
+    """
     events = HubEvents()
 
     def seed_in_background() -> None:
@@ -78,18 +124,23 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         store.open()
+        if on_startup:
+            on_startup()
         if settings.seed:
             threading.Thread(target=seed_in_background, name="seed", daemon=True).start()
         if settings.public_url and settings.register_webhook:
             events.register_in_background(hub, settings.public_url.rstrip("/") + "/webhooks/ctxhub")
-        log.info("playground ready: model=%s (%s), hub=%s", model.name, model.model_id, settings.hub_url)
+        log.info("%s ready: runtime=%s model=%s (%s), hub=%s", title, info.get("runtime"), info.get("llm"),
+                 info.get("model"), settings.hub_url)
         try:
             yield
         finally:
+            if on_shutdown:
+                on_shutdown()
             store.close()
 
-    app = FastAPI(title="ctxhub playground", version=__version__, lifespan=lifespan)
-    app.state.settings, app.state.agent, app.state.store, app.state.events = settings, agent, store, events
+    app = FastAPI(title=title, version=__version__, lifespan=lifespan)
+    app.state.settings, app.state.runner, app.state.store, app.state.events = settings, runner, store, events
     origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
 
@@ -100,8 +151,7 @@ def create_app(
     @app.get("/api/config")
     def config() -> dict[str, Any]:
         return {
-            "llm": model.name,
-            "model": model.model_id,
+            **info,
             "hub_url": settings.hub_url,
             "default_agent": settings.default_agent,
             "webhook": events.status(),
@@ -114,7 +164,7 @@ def create_app(
     @app.get("/api/context")
     def context(agent_id: str | None = None, version: str = "latest") -> dict[str, Any]:
         try:
-            return agent.preview_context(agent_id or settings.default_agent, version)
+            return runner.preview_context(agent_id or settings.default_agent, version)
         except CtxhubError as exc:
             raise HTTPException(status_code=getattr(exc, "status_code", None) or 502, detail=str(exc)) from exc
 
@@ -151,13 +201,15 @@ def create_app(
 
     @app.delete("/api/threads/{thread_id}", status_code=204)
     def delete_thread(thread_id: uuid.UUID) -> None:
+        if on_delete_thread:
+            on_delete_thread(thread_id)
         store.delete(thread_id)
 
     @app.post("/api/threads/{thread_id}/messages")
     def send_message(thread_id: uuid.UUID, body: MessageIn) -> StreamingResponse:
         _thread(thread_id)
         return StreamingResponse(
-            _sse(agent.run_turn(thread_id, body.content, body.version)),
+            _sse(runner.run_turn(thread_id, body.content, body.version)),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

@@ -6,12 +6,13 @@ requires-python = ">=3.11"
 dependencies = []
 
 [tool.uv.workspace]
-members = ["server", "sdk", "playground"]
+members = ["server", "sdk", "playground", "deepagent"]
 
 [tool.uv.sources]
 ctxhub = { workspace = true }
 ctxhub-server = { workspace = true }
 ctxhub-playground = { workspace = true }
+ctxhub-deepagent = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -21,13 +22,14 @@ dev = [
     "ctxhub",
     "ctxhub-server",
     "ctxhub-playground",
+    "ctxhub-deepagent",
 ]
 
 [tool.uv]
 package = false
 
 [tool.pytest.ini_options]
-testpaths = ["server/tests", "sdk/tests", "playground/tests"]
+testpaths = ["server/tests", "sdk/tests", "playground/tests", "deepagent/tests"]
 addopts = "-q"
 
 [tool.ruff]
