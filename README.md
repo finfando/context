@@ -193,6 +193,19 @@ sequenceDiagram
 
 ## Screenshots
 
+### The context hub
+
+| | |
+|---|---|
+| ![Context hub: agent and skill repos with their environments, latest commit and tags](docs/screenshots/11-hub-list.png) | ![Searching repos and file contents](docs/screenshots/04-hub-list-search.png) |
+| Agents and skills at a glance, with the commit each environment points at | Full-text search across repo names and file contents |
+| ![File tree with linked skills and a rendered Markdown preview of AGENTS.md](docs/screenshots/12-hub-files.png) | ![Environments and tags: latest, staging and production with a promotion log](docs/screenshots/13-hub-environments.png) |
+| The file tree shows skill links and the agent's `memories/`; Markdown renders in place | `latest`, `staging` and `production` side by side, with who moved each and when |
+
+![Webhooks: signed commit events with delivery history](docs/screenshots/14-webhooks.png)
+
+### Agents and history
+
 | | |
 |---|---|
 | ![A memory commit written by the agent, opened from the chat](docs/screenshots/03-hub-memory-commit.png) | ![Conflict: someone else changed the same file](docs/screenshots/06-hub-conflict.png) |
@@ -518,10 +531,12 @@ for the Deep Agent runtime, [`web/e2e/deepagent.cjs`](web/e2e/deepagent.cjs).
 The journey covers chat, memory commits, recall in a new thread, forget, hub editing,
 a conflict, promotion, a production thread and webhooks, and fails on any browser
 console error. The screenshots in [`docs/screenshots`](docs/screenshots) come from
-that run. To repeat it on a fresh stack:
+that run, plus [`web/e2e/screenshots.cjs`](web/e2e/screenshots.cjs) for the hub list,
+file view, environments and webhooks pages. To repeat it on a fresh stack:
 
 ```bash
 WEB_URL=http://localhost:8080 node web/e2e/journey.cjs /tmp/shots     # needs Playwright + Chromium
+WEB_URL=http://localhost:8080 node web/e2e/screenshots.cjs /tmp/shots # right after the journey, same stack
 WEB_URL=http://localhost:8080 node web/e2e/deepagent.cjs /tmp/shots   # on another fresh stack
 ```
 
